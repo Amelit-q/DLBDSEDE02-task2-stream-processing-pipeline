@@ -1,6 +1,71 @@
 # Municipal air quality monitoring
 
-Phase 2 replays NSW Air Quality hourly PM2.5 observations through Kafka into PostgreSQL. A Python producer normalizes each observation, and the existing consumer validates and stores it. The reporting queries and [interactive replay report](output/phase-2-replay.html) show the data that each user would read.
+This project streams PM2.5 readings through Kafka into PostgreSQL. The [simulator](#run-the-simulator-locally) starts streaming generated readings as soon as the stack comes up. The [November NSW replay](#november-2026-replay) uses the included historical CSV and reproduces the results in the Phase 2 write-up.
+
+## Run the simulator locally
+
+Use Docker with Compose, or Podman with a compatible Compose provider. On Windows, start the Podman machine with `podman machine start` and check the provider with `podman compose version`. To use Podman, replace `docker compose` with `podman compose` throughout this README. Run all Compose commands from the cloned repository directory.
+
+```sh
+git clone https://github.com/Amelit-q/DLBDSEDE02-task2-stream-processing-pipeline.git
+cd DLBDSEDE02-task2-stream-processing-pipeline
+docker compose up --build -d
+docker compose ps
+```
+
+Compose starts Kafka, creates the topic, and initializes PostgreSQL. The simulator then generates one reading every five seconds for each of three virtual stations. The consumer writes the readings to PostgreSQL automatically. After a few seconds, check the logs and query the database.
+
+```sh
+docker compose logs --tail 12 producer consumer
+docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U pipeline -d air_quality -f /sql/queries.sql
+```
+
+Expect a latest reading for each of the three stations. The first query flags readings older than 30 seconds. The second shows hourly averages for the latest 24 UTC hours, including the current partial hour. Empty hours have zero samples and a null average.
+
+Use `docker compose down` to stop the simulator and retain its Kafka and PostgreSQL data.
+
+## November 2026 replay
+
+The Phase 2 write-up uses 720 NSW hourly reports, from 01:00 AEST on 1 November through 00:00 AEST on 1 December. Each report lists 55 sites, and 45 supplied PM2.5 readings during the month. Use the checked-in snapshot for reproducibility because NSW can revise the source reports. [November CSV](data/nsw-pm25-2026-11.csv) · [NSW hourly reports](https://airquality.environment.nsw.gov.au/aquisnetnswphp/getPage.php?date=20261124150000&reportid=2) 
+
+### Start the replay and wait for Kafka to drain
+
+Run these commands after cloning, using the Compose setup above. The project `task2-nsw-nov2026` gives the November run its own Kafka and PostgreSQL volumes. For a fresh database after a previous November run, use a new project name consistently in all the commands. The first command starts Kafka, PostgreSQL and three consumers for the topic's three partitions. The second publishes the CSV to Kafka.
+
+```sh
+docker compose -p task2-nsw-nov2026 up --build -d --scale consumer=3 consumer
+docker compose -p task2-nsw-nov2026 run --rm --no-deps --build replay python -m pipeline.replay /data/nsw-pm25-2026-11.csv
+```
+
+Kafka should acknowledge 31,264 readings from 45 stations. Rerun the following command until `LAG` is `0` on all three partitions.
+
+```sh
+docker compose -p task2-nsw-nov2026 exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group pm25-postgres
+```
+
+### Verify the Phase 2 results
+
+```sh
+docker compose -p task2-nsw-nov2026 run --rm --no-deps replay python -m pipeline.verify_replay /data/nsw-pm25-2026-11.csv
+```
+
+- **Stored readings.** 31,264 observations from 45 stations, with zero rejected events. The verifier compares event ID, station, timestamp and concentration against the CSV.
+- **Planner view.** 32,400 station-hours, with 1,136 missing readings shown as gaps.
+- **Operations view.** 45 stations with current readings at 00:00 AEST on 1 December. Before the first source hour, all 45 have no reading yet.
+
+To verify that replaying the same data leaves the row count unchanged, run the CSV replay command again, wait for zero lag on all three partitions, and rerun the verifier. It should still find exactly 31,264 rows and zero rejections.
+
+### Open or regenerate the monthly report
+
+Open the [checked-in monthly report](output/phase-2-replay-november-2026.html) in a browser, or regenerate it from your replay database. This command writes a separate HTML file. For the redirection command on Windows, use PowerShell 7.4 or later, Git Bash, or Command Prompt.
+
+```sh
+docker compose -p task2-nsw-nov2026 run --rm -T --no-deps replay python -m pipeline.report 2026-11-01T01:00 2026-12-01T00:00 > output/november-replay-local.html
+```
+
+Choose **All stations** to see the 45 latest readings. For the planner example in the write-up, select Camden and Camberwell and narrow the range around 15:00 AEST on 24 November. At that hour, Camden reported 23.3 µg/m³ and Camberwell reported 5.2 µg/m³.
+
+Use `docker compose -p task2-nsw-nov2026 down` to stop the November stack and retain its data. The [verification transcript](output/phase-2-replay-november-2026-verification.txt) records the original Podman run, the duplicate replay, and local PostgreSQL query timings. The Podman VM restarted during the original ingestion, so the transcript does not provide a clean first-ingest throughput measurement.
 
 ## What users read
 
@@ -11,9 +76,9 @@ Phase 2 replays NSW Air Quality hourly PM2.5 observations through Kafka into Pos
 
 Readings store the **end of the measurement hour** in UTC. The report displays fixed AEST (UTC+10) to match NSW’s published data. Operations evaluates freshness at a supplied point in replay time, with a 90-minute threshold for an hourly source. The planner’s first and last hour endings are inclusive. A missing reading remains null and creates a chart gap. A measured zero remains zero.
 
-## Reproduce the NSW replay
+## Reproduce the December NSW replay
 
-Use Docker Compose v2 or a compatible Compose provider. Run from the repository root with the included source snapshot. The distinct Compose project keeps this replay's Kafka and PostgreSQL volumes separate from other runs.
+This additional example uses the included December week. The distinct Compose project keeps this replay's Kafka and PostgreSQL volumes separate from the November run and simulator.
 
 ```sh
 docker compose -p task2-nsw up -d consumer
@@ -22,7 +87,7 @@ docker compose -p task2-nsw run --rm --no-deps replay python -m pipeline.verify_
 docker compose -p task2-nsw run --rm -T --no-deps replay python -m pipeline.report 2026-12-08T01:00 2026-12-15T00:00 > output/phase-2-replay.html
 ```
 
-The checked-in report opens directly in a browser and contains the PostgreSQL query results. To inspect the SQL outputs directly, connect with `docker compose -p task2-nsw exec postgres psql -U pipeline -d air_quality` and run the following.
+The [checked-in December report](output/phase-2-replay.html) opens directly in a browser and contains the PostgreSQL query results. To inspect the SQL outputs directly, connect with `docker compose -p task2-nsw exec postgres psql -U pipeline -d air_quality` and run the following.
 
 ```sql
 SET TIME ZONE INTERVAL '+10:00';
@@ -56,45 +121,6 @@ Source attribution © State of New South Wales, Climate and Atmospheric Science 
 An hourly poller would fetch the [NSW Air Quality API](https://www.airquality.nsw.gov.au/air-quality-data-services/air-quality-api), use the provider’s station IDs and parameter metadata, and maintain the roster of stations expected to report PM2.5. It would publish normalized observations to Kafka using the same event contract. PostgreSQL would expose the same two queries. Production operations would evaluate freshness against the current time. The current replay publishes the source snapshot as a batch, retains the original measurement times, and uses the last hour as the report’s clock.
 
 The December integration test covers one network-wide week of real data on this local, single-broker setup. The replay derives station IDs from report labels and treats snapshots as immutable. Supporting revised source values and station history would require a correction policy and stable provider IDs.
-
-## November 2026 replay
-
-The [November snapshot](data/nsw-pm25-2026-11.csv) contains 720 [hourly concentration reports](https://airquality.environment.nsw.gov.au/aquisnetnswphp/getPage.php?date=20261124150000&reportid=2). The first hour ends at 01:00 AEST on 1 November and the last ends at 00:00 AEST on 1 December. Each report lists 55 sites, and 45 supplied at least one PM2.5 value. Those 45 sites have 31,264 observations and 1,136 missing station-hours. The ten sites with no PM2.5 values are outside the replay roster because the concentration reports do not establish which of them were expected to report PM2.5.
-
-Use a separate Compose project so that the earlier December replay stays intact. The checked-in CSV is the frozen input. To recreate the extraction from the source, run `python -m pipeline.nsw_reports 2026-11-01T01:00 720 data/nsw-pm25-2026-11.csv`. NSW may revise historical readings.
-
-```sh
-docker compose -p task2-nsw-nov2026 up -d --scale consumer=3 consumer
-docker compose -p task2-nsw-nov2026 run --rm --no-deps --build replay python -m pipeline.replay /data/nsw-pm25-2026-11.csv
-docker compose -p task2-nsw-nov2026 exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group pm25-postgres
-```
-
-Once lag reaches zero for all three partitions, verify the database and regenerate the report. Run the replay command again, wait for zero lag, and run the verifier again to check idempotence.
-
-```sh
-docker compose -p task2-nsw-nov2026 run --rm --no-deps replay python -m pipeline.verify_replay /data/nsw-pm25-2026-11.csv
-docker compose -p task2-nsw-nov2026 run --rm -T --no-deps replay python -m pipeline.report 2026-11-01T01:00 2026-12-01T00:00 > output/phase-2-replay-november-2026.html
-```
-
-In the [monthly interactive report](output/phase-2-replay-november-2026.html), choose **All stations** to inspect the 45 latest readings. For the planning example, select Camden and Camberwell and narrow the range to 24 November around 15:00 AEST.
-
-The [verification transcript](output/phase-2-replay-november-2026-verification.txt) records the local run using Podman, one Kafka broker, one PostgreSQL instance and up to three replicas of the existing consumer. Kafka committed all 31,264 observations across three partitions. PostgreSQL matched the source by event ID, station, timestamp and concentration, with zero rejected events. At month end all 45 stations were current, and before the first source hour all 45 had no reading yet. The operations query took 0.377 ms and the two-station, full-month planner query took 3.580 ms in one local `EXPLAIN ANALYZE` execution each. These times are PostgreSQL execution times.
-
-The isolated Podman VM stopped responding during the initial ingestion. After restart and recovery from retained Kafka data, the consumer replicas completed the run. The interruption makes this run unsuitable as a clean first-ingest throughput measurement. On the second pass, Kafka acknowledged and committed all 31,264 duplicate messages, and the PostgreSQL verifier still found exactly 31,264 rows and zero rejections. Confirming zero consumer lag took about 98 seconds from launching that duplicate replay, including the polling delay.
-
-## Run the simulator locally
-
-The simulator supports the original five-second demonstration and outage exercises. Run these commands from the repository root.
-
-```sh
-docker compose up --build -d
-docker compose logs --tail 12 producer consumer
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U pipeline -d air_quality -f /sql/queries.sql
-```
-
-Allow a few seconds for the first readings. The first query shows one row per observed station and flags readings older than 30 seconds. The second shows hourly averages for the latest 24 UTC hours, including the current partial hour. Empty hours have zero samples and a null average.
-
-Use `docker compose down` to stop the stack. The Kafka and PostgreSQL named volumes retain the data between runs.
 
 ## Event format and recovery
 
