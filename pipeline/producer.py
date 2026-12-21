@@ -5,9 +5,10 @@ import signal
 import time
 from datetime import UTC, datetime
 from threading import Event
+from types import FrameType
 from uuid import uuid4
 
-from confluent_kafka import KafkaError, KafkaException, Producer
+from confluent_kafka import KafkaError, KafkaException, Message, Producer
 
 from pipeline.events import Reading
 
@@ -18,9 +19,9 @@ LOGGER = logging.getLogger(__name__)
 
 def publish(producer: Producer, topic: str, reading: Reading, stop: Event) -> None:
     payload = reading.encode()
-    result = []
+    result: list[KafkaError | None] = []
 
-    def delivered(error, message):
+    def delivered(error: KafkaError | None, _message: Message) -> None:
         result.append(error)
 
     while not stop.is_set():
@@ -53,8 +54,12 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     stop = Event()
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+    def request_stop(_signum: int, _frame: FrameType | None) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
 
     paused_station = os.environ.get("PAUSED_STATION_ID")
     if paused_station and paused_station not in STATIONS:

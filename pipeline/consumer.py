@@ -2,6 +2,7 @@ import logging
 import os
 import signal
 from threading import Event
+from types import FrameType
 
 import psycopg
 from confluent_kafka import Consumer, KafkaException, Message
@@ -63,7 +64,10 @@ def store_and_commit(
                 ),
             )
 
-    for partition in consumer.commit(message=message, asynchronous=False):
+    partitions = consumer.commit(message=message, asynchronous=False)
+    if partitions is None:
+        raise RuntimeError("Synchronous offset commit returned no result")
+    for partition in partitions:
         if partition.error is not None:
             raise KafkaException(partition.error)
 
@@ -98,8 +102,12 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     stop = Event()
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+    def request_stop(_signum: int, _frame: FrameType | None) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
 
     while not stop.is_set():
         try:

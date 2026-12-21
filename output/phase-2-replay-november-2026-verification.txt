@@ -1,0 +1,53 @@
+First monthly replay
+
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID                                  HOST            CLIENT-ID
+pm25-postgres   pm25-readings   2          15215           15215           0               rdkafka-fc69c7c5-4933-48bc-9d1d-a17e9d8ca07e /10.89.2.4      rdkafka
+pm25-postgres   pm25-readings   0          5645            5645            0               rdkafka-27419dc6-c29c-4796-ac89-f099dfb278c9 /10.89.2.7      rdkafka
+pm25-postgres   pm25-readings   1          10404           10404           0               rdkafka-a87495a5-fb8a-479c-9a9b-74142e776da6 /10.89.2.6      rdkafka
+Verified 31,264 observations from 45 stations and 0 rejections
+Planner: 32,400 station-hours, 1,136 missing (8,336 blank cells in the source across all listed sites)
+Operations at 2026-12-01T00:00:00+10:00: {'Current': 45}
+Before the first source hour: 45 stations with no reading yet
+PostgreSQL reporting queries (single local run)
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual time=0.038..0.357 rows=45 loops=1)
+   ->  Seq Scan on nsw_stations s (actual time=0.003..0.005 rows=45 loops=1)
+   ->  Limit (actual time=0.007..0.007 rows=1 loops=45)
+         ->  Index Scan using readings_station_time_idx on readings r (actual time=0.007..0.007 rows=1 loops=45)
+               Index Cond: ((station_id = s.station_id) AND (measured_at <= '2026-11-30 14:00:00+00'::timestamp with time zone))
+ Planning Time: 0.760 ms
+ Execution Time: 0.377 ms
+(7 rows)
+
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual time=0.092..3.521 rows=1440 loops=1)
+   ->  Nested Loop (actual time=0.069..0.290 rows=1440 loops=1)
+         ->  Function Scan on generate_series h (actual time=0.054..0.081 rows=720 loops=1)
+         ->  Materialize (actual time=0.000..0.000 rows=2 loops=720)
+               ->  Bitmap Heap Scan on nsw_stations s (actual time=0.011..0.012 rows=2 loops=1)
+                     Recheck Cond: (station_id = ANY ('{nsw-sydney-south-west-camden,nsw-upper-hunter-camberwell}'::text[]))
+                     Heap Blocks: exact=1
+                     ->  Bitmap Index Scan on nsw_stations_pkey (actual time=0.008..0.008 rows=2 loops=1)
+                           Index Cond: (station_id = ANY ('{nsw-sydney-south-west-camden,nsw-upper-hunter-camberwell}'::text[]))
+   ->  Limit (actual time=0.002..0.002 rows=1 loops=1440)
+         ->  Index Scan using readings_station_time_idx on readings r (actual time=0.002..0.002 rows=1 loops=1440)
+               Index Cond: ((station_id = s.station_id) AND (measured_at = h.hour_ending))
+ Planning Time: 0.181 ms
+ Execution Time: 3.580 ms
+(14 rows)
+
+Duplicate monthly replay
+Kafka acknowledged 31,264 readings from 45 stations
+Source report blank PM2.5 cells skipped: 8,336
+
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID                                  HOST            CLIENT-ID
+pm25-postgres   pm25-readings   2          30430           30430           0               rdkafka-fc69c7c5-4933-48bc-9d1d-a17e9d8ca07e /10.89.2.4      rdkafka
+pm25-postgres   pm25-readings   0          11290           11290           0               rdkafka-27419dc6-c29c-4796-ac89-f099dfb278c9 /10.89.2.7      rdkafka
+pm25-postgres   pm25-readings   1          20808           20808           0               rdkafka-a87495a5-fb8a-479c-9a9b-74142e776da6 /10.89.2.6      rdkafka
+Duplicate replay elapsed to confirmed drain (seconds): 98.1361977
+Verified 31,264 observations from 45 stations and 0 rejections
+Planner: 32,400 station-hours, 1,136 missing (8,336 blank cells in the source across all listed sites)
+Operations at 2026-12-01T00:00:00+10:00: {'Current': 45}
+Before the first source hour: 45 stations with no reading yet

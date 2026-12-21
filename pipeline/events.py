@@ -3,6 +3,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID
 
 SCHEMA_VERSION = 1
@@ -32,9 +33,10 @@ class Reading:
     def decode(cls, payload: bytes | None) -> "Reading":
         if payload is None:
             raise ValueError("missing event payload")
-        data = json.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
+        decoded: object = json.loads(payload.decode("utf-8"))
+        if not isinstance(decoded, dict):
             raise ValueError("event must be a JSON object")
+        data = cast(dict[str, object], decoded)
         version = data.get("schema_version")
         if type(version) is not int or version != SCHEMA_VERSION:
             raise ValueError("unsupported schema version")
@@ -42,10 +44,14 @@ class Reading:
         if not isinstance(station_id, str) or not STATION_ID.fullmatch(station_id):
             raise ValueError("invalid station ID")
         try:
-            event_id = UUID(data["event_id"])
-            measured_at = datetime.fromisoformat(data["measured_at"])
+            raw_id = data["event_id"]
+            raw_time = data["measured_at"]
+            if not isinstance(raw_id, str) or not isinstance(raw_time, str):
+                raise ValueError
+            event_id = UUID(raw_id)
+            measured_at = datetime.fromisoformat(raw_time)
             concentration = data["pm25_ug_m3"]
-            if type(concentration) not in (int, float):
+            if type(concentration) is not int and type(concentration) is not float:
                 raise ValueError
             concentration = float(concentration)
             if (

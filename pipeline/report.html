@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en-AU">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NSW PM2.5 monitoring | Phase 2 replay</title>
+<style>
+  :root { color-scheme: light; --ink: #17312d; --soft: #536662; --line: #d6e3de; --paper: #fff; --accent: #126760; --second: #a84521; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eff4f1; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: auto; padding: clamp(16px, 4vw, 52px); }
+  header { margin-bottom: 24px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(1.8rem, 5vw, 2.8rem); letter-spacing: -.045em; }
+  h2 { font-size: 1.35rem; letter-spacing: -.02em; }
+  header p, .context, footer { color: var(--soft); }
+  section { background: var(--paper); padding: clamp(14px, 3vw, 26px); margin-bottom: 18px; border: 1px solid var(--line); border-radius: 14px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 12px; }
+  label { display: grid; gap: 4px; max-width: 100%; font-weight: 600; }
+  select { font: inherit; color: inherit; min-height: 38px; max-width: 100%; background: var(--paper); border: 1px solid #839b93; border-radius: 6px; padding: 4px 8px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--soft); font-size: .86rem; }
+  .number { text-align: right; }
+  .overdue { color: #913b1a; font-weight: 650; }
+  .current { color: var(--accent); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  canvas { display: block; width: 100%; height: 285px; margin: 4px 0; }
+  #legend { margin-top: 10px; }
+  #legend p:first-child { color: var(--accent); }
+  #legend p:nth-child(2) { color: var(--second); }
+  a { color: var(--accent); }
+</style>
+<main>
+  <header>
+    <h1>NSW PM2.5 monitoring</h1>
+    <p id="period"></p>
+  </header>
+  <section aria-labelledby="operations">
+    <h2 id="operations">Operations · Station status</h2>
+    <p class="context" id="status-time"></p>
+    <div class="controls"><label>Show stations<select id="status-filter">
+      <option value="exceptions">Needs review</option><option value="all">All stations</option><option value="current">Current</option>
+    </select></label></div>
+    <p id="status-counts" aria-live="polite"></p>
+    <div class="scroll"><table aria-labelledby="operations">
+      <thead><tr><th>Station</th><th>Region</th><th>Latest hour ending</th>
+      <th class="number">PM2.5 (µg/m³)</th><th class="number">Age (min)</th><th>Status</th></tr></thead>
+      <tbody id="status-rows"></tbody>
+    </table></div>
+  </section>
+  <section aria-labelledby="planning">
+    <h2 id="planning">Planning · Hourly PM2.5 comparison</h2>
+    <p class="context">Each value is the reported one-hour average. Breaks in a line mark hours with no published reading.</p>
+    <div class="controls">
+      <label>Station<select id="station-a"></select></label>
+      <label>Compare with<select id="station-b"></select></label>
+      <label>First hour ending<select id="hour-start"></select></label>
+      <label>Last hour ending<select id="hour-end"></select></label>
+    </div>
+    <div id="legend" aria-live="polite"></div>
+    <canvas id="trend" role="img" aria-label="Selected stations' hourly PM2.5 concentrations. Exact values follow in the hourly readings table."></canvas>
+    <details><summary>Read the hourly values</summary>
+      <div class="scroll"><table aria-label="Hourly observations for selected stations">
+        <thead id="history-headers"></thead><tbody id="history-rows"></tbody>
+      </table></div>
+    </details>
+  </section>
+  <footer>Source data © State of New South Wales, Climate and Atmospheric Science Branch, DPIE.
+    <a href="https://www.airquality.nsw.gov.au/data-licence-statement">CC BY 4.0</a>.
+    Times are fixed Australian Eastern Standard Time (UTC+10).</footer>
+</main>
+<script id="source-data" type="application/json">REPORT_DATA</script>
+<script>
+  const { hours, stations, readings } = JSON.parse(document.getElementById("source-data").textContent);
+  const get = id => document.getElementById(id);
+  const displayTime = value => value?.slice(0, 16).replace("T", " ") ?? "—";
+  const number = value => value == null ? "—" : value.toFixed(1);
+  const count = status => stations.filter(station => station.status === status).length;
+  const names = Object.fromEntries(stations.map(station => [station.station_id, station.station_name]));
+  function create(tag, text, css) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    if (css) element.className = css;
+    return element;
+  }
+
+  get("period").textContent = `Historical replay · ${displayTime(hours[0])} to ${displayTime(hours.at(-1))} AEST`;
+  get("status-time").textContent = `As of ${displayTime(hours.at(-1))} AEST · Overdue after 90 minutes`;
+  const needsReview = stations.filter(station => station.status !== "Current");
+  function renderStatus() {
+    const filter = get("status-filter").value;
+    const shown = filter === "all" ? stations : filter === "current"
+      ? stations.filter(station => station.status === "Current") : needsReview;
+    get("status-counts").textContent =
+      `${count("Current")} current · ${count("Overdue")} overdue · ${count("No reading yet")} no reading yet`;
+    const rows = shown.map(station => {
+      const row = document.createElement("tr");
+      row.append(
+        create("td", station.station_name), create("td", station.region),
+        create("td", displayTime(station.latest_hour_ending)),
+        create("td", number(station.pm25_ug_m3), "number"),
+        create("td", station.age_minutes ?? "—", "number"),
+        create("td", station.status, station.status === "Current" ? "current" : "overdue")
+      );
+      return row;
+    });
+    if (!rows.length) {
+      const row = document.createElement("tr");
+      const cell = create("td", "No stations match this view.");
+      cell.colSpan = 6;
+      row.append(cell);
+      rows.push(row);
+    }
+    get("status-rows").replaceChildren(...rows);
+  }
+  get("status-filter").addEventListener("change", renderStatus);
+  renderStatus();
+
+  const stationA = get("station-a"), stationB = get("station-b");
+  const startControl = get("hour-start"), endControl = get("hour-end");
+  for (const station of [...stations].sort((a, b) => a.station_name.localeCompare(b.station_name))) {
+    const option = new Option(`${station.station_name} · ${station.region}`, station.station_id);
+    stationA.add(option);
+    stationB.add(option.cloneNode(true));
+  }
+  const peak = station => readings[station.station_id].reduce((max, value) => Math.max(max, value ?? -1), -1);
+  const byPeak = [...stations].sort((a, b) => peak(b) - peak(a));
+  stationA.value = byPeak[0].station_id;
+  const comparison = needsReview.find(station => station.station_id !== stationA.value) ?? byPeak[1];
+  stationB.value = comparison?.station_id ?? stationA.value;
+  hours.forEach((hour, index) => {
+    startControl.add(new Option(displayTime(hour), index));
+    endControl.add(new Option(displayTime(hour), index));
+  });
+  endControl.value = hours.length - 1;
+
+  let selection;
+  function renderHistory(changed) {
+    if (+startControl.value > +endControl.value) {
+      if (changed === endControl) startControl.value = endControl.value;
+      else endControl.value = startControl.value;
+    }
+    const start = +startControl.value, end = +endControl.value;
+    const ids = [...new Set([stationA.value, stationB.value])];
+    selection = { start, end, series: ids.map(id => readings[id].slice(start, end + 1)) };
+    get("legend").replaceChildren(...ids.map((id, seriesIndex) => {
+      const values = selection.series[seriesIndex];
+      const valid = values.filter(value => value !== null);
+      const key = seriesIndex ? "Dashed" : "Solid";
+      if (!valid.length) return create("p", `${key} · ${names[id]} · No readings in this range`);
+      const peak = Math.max(...valid), peakTime = hours[start + values.indexOf(peak)];
+      return create("p", `${key} · ${names[id]} · Peak ${number(peak)} µg/m³ at ${displayTime(peakTime)} · ${values.length - valid.length} missing hours`);
+    }));
+    const headings = document.createElement("tr");
+    headings.append(create("th", "Hour ending (AEST)"), ...ids.map(id => create("th", `${names[id]} (µg/m³)`, "number")));
+    get("history-headers").replaceChildren(headings);
+    const rows = hours.slice(start, end + 1).map((hour, index) => {
+      const row = document.createElement("tr");
+      row.append(create("td", displayTime(hour)), ...selection.series.map(series => create("td", series[index] == null ? "Missing" : number(series[index]), "number")));
+      return row;
+    });
+    get("history-rows").replaceChildren(...rows);
+    draw();
+  }
+
+  const canvas = get("trend");
+  function draw() {
+    const { start, end, series } = selection;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (width === 0 || height === 0) return;
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    const left = 42, right = width - 16, top = 18, bottom = height - 29;
+    const step = Math.max(5, Math.ceil(Math.max(0, ...series.flat().filter(value => value !== null)) / 25) * 5);
+    const x = index => start === end ? (left + right) / 2 : left + (right - left) * index / (end - start);
+    const y = value => bottom - (bottom - top) * value / (step * 5);
+    ctx.font = "11px system-ui";
+    ctx.fillStyle = "#536662";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let tick = 0; tick <= 5; tick++) {
+      const level = tick * step;
+      ctx.strokeStyle = "#d6e3de";
+      ctx.beginPath();
+      ctx.moveTo(left, y(level));
+      ctx.lineTo(right, y(level));
+      ctx.stroke();
+      ctx.fillText(level, left - 8, y(level));
+    }
+    ctx.textAlign = "left";
+    ctx.fillText("µg/m³", 0, 8);
+    const tickCount = Math.max(1, Math.min(Math.floor((right - left) / 80), end - start));
+    for (let tick = 0; tick <= tickCount; tick++) {
+      if (start === end && tick > 0) break;
+      const index = Math.round(tick * (end - start) / tickCount);
+      ctx.textAlign = tick === 0 ? "left" : tick === tickCount ? "right" : "center";
+      ctx.fillText(hours[start + index].slice(5, 16).replace("T", " "), x(index), bottom + 16);
+    }
+    series.forEach((values, seriesIndex) => {
+      ctx.strokeStyle = ctx.fillStyle = seriesIndex ? "#a84521" : "#126760";
+      ctx.lineWidth = 2;
+      ctx.setLineDash(seriesIndex ? [5, 3] : []);
+      ctx.beginPath();
+      values.forEach((value, index) => {
+        if (value === null) return;
+        if (values[index - 1] == null) ctx.moveTo(x(index), y(value));
+        else ctx.lineTo(x(index), y(value));
+      });
+      ctx.stroke();
+      values.forEach((value, index) => {
+        if (value === null || values[index - 1] != null || values[index + 1] != null) return;
+        ctx.beginPath();
+        ctx.arc(x(index), y(value), 3, 0, 2 * Math.PI);
+        ctx.fill();
+      });
+    });
+  }
+  [stationA, stationB, startControl, endControl].forEach(control => {
+    control.addEventListener("change", () => renderHistory(control));
+  });
+  renderHistory();
+  new ResizeObserver(draw).observe(canvas);
+</script>
